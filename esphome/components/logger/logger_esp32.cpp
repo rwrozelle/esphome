@@ -82,6 +82,8 @@ static void init_uart(uart_port_t uart_num, uint32_t baud_rate, int tx_buffer_si
   uart_config.flow_ctrl = UART_HW_FLOWCTRL_DISABLE;
 #if SOC_UART_SUPPORT_XTAL_CLK
   uart_config.source_clk = UART_SCLK_XTAL;
+#elif SOC_UART_SUPPORT_REF_TICK
+  uart_config.source_clk = UART_SCLK_REF_TICK;
 #else
   uart_config.source_clk = UART_SCLK_DEFAULT;
 #endif
