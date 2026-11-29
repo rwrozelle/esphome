@@ -23,8 +23,8 @@ namespace esphome::coap_server::testing {
 // Names the entity through the same call codegen emits
 template<typename Base> class TestEntity : public Base {
  public:
-  void configure(const char *name, uint32_t object_id_hash = 0, uint32_t entity_fields = 0) {
-    this->configure_entity_(name, object_id_hash, entity_fields);
+  void configure(const char *name, uint32_t entity_key = 0, uint32_t entity_fields = 0) {
+    this->configure_entity_(name, entity_key, entity_fields);
   }
 };
 

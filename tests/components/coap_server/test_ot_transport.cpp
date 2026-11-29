@@ -59,9 +59,9 @@ class TestableCoapServerOT : public CoapServerOT {
     r.observable = observable;
     r.oscore_exempt = true;
     strncpy(r.path, "fp/1/g/1", sizeof(r.path) - 1);
-    r.mUriPath = r.path;
     this->resources_.push_back(r);
     ehCoapResource *res = &this->resources_[this->resources_.size() - 1];
+    res->mUriPath = res->path;
     res->mContext = res;
     return res;
   }

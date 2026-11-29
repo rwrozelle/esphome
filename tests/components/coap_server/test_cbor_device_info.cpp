@@ -1,7 +1,10 @@
 // Tests for CoapServer::encode_device_info (the /info payload).
 
+#include <new>
+
 #include "common.h"
 #include "esphome/core/application.h"
+#include "esphome/core/device.h"
 
 namespace esphome::coap_server::testing {
 namespace {
@@ -73,6 +76,13 @@ class DeviceInfoTest : public ::testing::Test {
     this->saved_name_ = App.get_name();
     this->saved_friendly_name_ = App.get_friendly_name();
     set_names("My Device");
+#ifdef USE_DEVICES
+    // The unit test main skips the generated setup, so the devices in App's list are not constructed yet
+    for (Device *dev : App.get_devices()) {
+      new (dev) Device();
+      dev->set_name("CoAP Test Device");
+    }
+#endif
   }
   // App is shared with every other test in the binary
   void TearDown() override {
