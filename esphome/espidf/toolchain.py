@@ -19,6 +19,7 @@ from esphome.const import (
     CONF_SOURCE,
     KEY_ESP32,
     KEY_FLASH_SIZE,
+    KEY_IDF_EXTRA_TARGETS,
     KEY_IDF_VERSION,
     KEY_VARIANT,
 )
@@ -86,8 +87,14 @@ def _get_configured_targets() -> list[str] | None:
     """
     if os.environ.get("CI"):
         return None
-    variant = CORE.data.get(KEY_ESP32, {}).get(KEY_VARIANT)
-    return [variant_to_idf_target(variant)] if variant else None
+    esp32_data = CORE.data.get(KEY_ESP32, {})
+    variant = esp32_data.get(KEY_VARIANT)
+    if not variant:
+        return None
+    # Components may ask for another chip's tools (add_idf_install_target),
+    # e.g. the RISC-V compiler for ULP programs on an Xtensa variant.
+    extra = esp32_data.get(KEY_IDF_EXTRA_TARGETS, ())
+    return [variant_to_idf_target(variant), *sorted(extra)]
 
 
 def _get_esphome_esp_idf_paths(
@@ -792,6 +799,7 @@ def _patch_memory_segments():
 
 
 _LDGEN_FRAGMENTS_RE = re.compile(r'--fragments-list\s+"([^"]+)"')
+_LDGEN_FRAGMENTS_FILE_RE = re.compile(r'--fragments-list-file\s+(?:"([^"]+)"|(\S+))')
 _LDGEN_ARCHIVE_RE = re.compile(r"^\s*archive:\s*(\S+)", re.MULTILINE)
 
 
@@ -828,11 +836,19 @@ def _warn_if_app_archive_mapped() -> None:
     except OSError as e:
         _ldgen_check_skip(f"could not read {build_ninja}: {e}", strict)
         return
-    match = _LDGEN_FRAGMENTS_RE.search(ninja_text)
-    if match is None:
+    if match := _LDGEN_FRAGMENTS_RE.search(ninja_text):
+        fragments = match.group(1).split(";")
+    elif match := _LDGEN_FRAGMENTS_FILE_RE.search(ninja_text):
+        fragments_file = Path(match.group(1) or match.group(2))
+        try:
+            fragments = fragments_file.read_text(encoding="utf-8").split("\n")
+        except OSError as e:
+            _ldgen_check_skip(f"could not read {fragments_file}: {e}", strict)
+            return
+    else:
         _ldgen_check_skip(f"no --fragments-list in {build_ninja}", strict)
         return
-    for fragment in match.group(1).split(";"):
+    for fragment in filter(None, fragments):
         try:
             text = Path(fragment).read_text(encoding="utf-8", errors="replace")
         except OSError as e:

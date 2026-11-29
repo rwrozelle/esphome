@@ -16,6 +16,7 @@ import pytest
 from esphome.components.esp32.const import (
     KEY_ESP32,
     KEY_FLASH_SIZE,
+    KEY_IDF_EXTRA_TARGETS,
     KEY_IDF_VERSION,
     KEY_VARIANT,
 )
@@ -98,6 +99,28 @@ def test_get_configured_targets_ci_installs_all(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setenv("CI", "true")
     CORE.data[KEY_ESP32] = {KEY_VARIANT: "ESP32S3"}
     assert toolchain._get_configured_targets() is None
+
+
+def test_get_configured_targets_with_extra_targets(monkeypatch: pytest.MonkeyPatch):
+    """Targets requested by components follow the variant's own, sorted."""
+    monkeypatch.delenv("CI", raising=False)
+    CORE.data[KEY_ESP32] = {
+        KEY_VARIANT: "ESP32S3",
+        KEY_IDF_EXTRA_TARGETS: {"esp32c6", "esp32c3"},
+    }
+    assert toolchain._get_configured_targets() == ["esp32s3", "esp32c3", "esp32c6"]
+
+
+def test_add_idf_install_target_records_extra_target(monkeypatch: pytest.MonkeyPatch):
+    """add_idf_install_target feeds the extra target into the install list."""
+    from esphome.components.esp32 import add_idf_install_target
+
+    monkeypatch.delenv("CI", raising=False)
+    CORE.data[KEY_ESP32] = {KEY_VARIANT: "ESP32S3", KEY_IDF_EXTRA_TARGETS: set()}
+    add_idf_install_target("esp32c3")
+    add_idf_install_target("esp32c3")
+    assert CORE.data[KEY_ESP32][KEY_IDF_EXTRA_TARGETS] == {"esp32c3"}
+    assert toolchain._get_configured_targets() == ["esp32s3", "esp32c3"]
 
 
 @pytest.fixture(autouse=True)
@@ -803,6 +826,55 @@ def test_warn_if_app_archive_mapped_warns(
     assert "maps the app archive" in caplog.text
 
 
+@pytest.mark.parametrize("quote", ['"', ""])
+def test_warn_if_app_archive_mapped_fragments_list_file(
+    setup_core: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture, quote: str
+) -> None:
+    """Newer ESP-IDF names the fragments in a file, one path per line."""
+    _setup_build(setup_core)
+    frag = tmp_path / "linker.lf"
+    frag.write_text("[mapping:evil]\narchive: libsrc.a\nentries:\n")
+    build_dir = CORE.relative_build_path("build")
+    build_dir.mkdir(parents=True, exist_ok=True)
+    fragments_file = tmp_path / "ldgen_fragments"
+    fragments_file.write_text(f"{tmp_path / 'other.lf'}\n{frag}")
+    (build_dir / "build.ninja").write_text(
+        "  COMMAND = python ldgen.py --fragments-list-file "
+        f"{quote}{fragments_file}{quote} --input x\n"
+    )
+    toolchain._warn_if_app_archive_mapped()
+    assert "maps the app archive" in caplog.text
+
+
+def test_warn_if_app_archive_mapped_strict_unreadable_fragments_list_file(
+    setup_core: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under strict, a fragments file that cannot be read fails the check."""
+    monkeypatch.setenv("ESPHOME_LDGEN_STRICT", "1")
+    _setup_build(setup_core)
+    build_dir = CORE.relative_build_path("build")
+    build_dir.mkdir(parents=True, exist_ok=True)
+    (build_dir / "build.ninja").write_text(
+        f"  COMMAND = python ldgen.py --fragments-list-file {tmp_path / 'gone'}\n"
+    )
+    with pytest.raises(EsphomeError, match="could not read"):
+        toolchain._warn_if_app_archive_mapped()
+
+
+def test_warn_if_app_archive_mapped_unreadable_fragments_list_file(
+    setup_core: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A fragments file that cannot be read is a quiet no-op."""
+    _setup_build(setup_core)
+    build_dir = CORE.relative_build_path("build")
+    build_dir.mkdir(parents=True, exist_ok=True)
+    (build_dir / "build.ninja").write_text(
+        f"  COMMAND = python ldgen.py --fragments-list-file {tmp_path / 'gone'}\n"
+    )
+    toolchain._warn_if_app_archive_mapped()
+    assert "maps the app archive" not in caplog.text
+
+
 def test_warn_if_app_archive_mapped_scans_past_unreadable(
     setup_core: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -1275,11 +1347,11 @@ def test_run_compile_stops_on_ninja_failure(setup_core: Path) -> None:
 
 @pytest.mark.parametrize("memory_ld_rc", [0, 3])
 def test_run_compile_testing_mode_builds_memory_ld_first(
-    setup_core: Path, memory_ld_rc: int
+    setup_core: Path, memory_ld_rc: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Testing mode builds and patches memory.ld before the main build."""
     _setup_build(setup_core)
-    CORE.testing_mode = True
+    monkeypatch.setattr(CORE, "testing_mode", True)  # CORE.reset() does not clear it
     targets: list[tuple[str, ...]] = []
 
     def record(*run_targets: str, **kwargs: object) -> int:
