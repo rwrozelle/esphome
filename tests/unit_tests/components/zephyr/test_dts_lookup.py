@@ -32,7 +32,14 @@ from esphome.components.zephyr.dts_lookup import (
     get_watchdog_node_label,
     resolve_uart_node_label,
 )
-from esphome.components.zephyr.variants import ZEPHYR_MAINLINE
+from esphome.components.zephyr.variants import (
+    NRF_CONNECT_SDK,
+    ZEPHYR_MAINLINE,
+    ZephyrManifest,
+    ZephyrVariant,
+)
+import esphome.config_validation as cv
+from esphome.const import KEY_CORE, KEY_FRAMEWORK_VERSION, KEY_TARGET_PLATFORM
 from esphome.core import CORE, EsphomeError
 
 BOARD = "xiao_stm32c5"
@@ -993,3 +1000,140 @@ def test_resolve_uart_node_label_on_a_board_without_uarts(
     board_edt([])
     with pytest.raises(EsphomeError, match=r"0 UART\(s\): none$"):
         resolve_uart_node_label("nucleo_c5a3zg", "UART0")
+
+
+# ---------------------------------------------------------------------------
+# The board table
+# ---------------------------------------------------------------------------
+
+_NCS: ZephyrManifest = ZephyrManifest(
+    framework_type="ncs",
+    source=NRF_CONNECT_SDK,
+    workspace_prefix="ncs",
+    default_version="3.4.0",
+    min_version=cv.Version(3, 4, 0),
+)
+_ROW: dict[str, object] = {
+    "name": "Nucleo",
+    "variant": "STM32C5",
+    "lookups": {
+        "uart_map": {"UART0": "usart2", "UART1": "lpuart1"},
+        "watchdog": ("iwdg", True),
+        ("rng", "st,stm32-rng"): "rng",
+    },
+}
+
+
+@pytest.fixture
+def board_table(
+    board_edt: Callable[..., _FakeEdt], monkeypatch: pytest.MonkeyPatch
+) -> Callable[..., _FakeEdt]:
+    """A platform with a table per framework type: both have BOARD's row, the
+    zephyr one also another variant's board and a board NCS lacks. The devicetree
+    answers differently."""
+
+    def _set(
+        manifest: ZephyrManifest = ZEPHYR_MAINLINE, version: str = "4.5.0"
+    ) -> _FakeEdt:
+        console = _uart("usart1")
+        edt = board_edt(
+            [
+                console,
+                _uart("usart3"),
+                _FakeNode(["wwdg"], [], binding_path=_WDT_BINDING),
+                _rng("rng2"),
+            ],
+            _console(console),
+        )
+        variant = ZephyrVariant(
+            name="STM32C5",
+            manifest=ZEPHYR_MAINLINE,
+            alt_manifests=(_NCS,),
+            toolchain=TOOLCHAIN,
+            rng_compat="st,stm32-rng",
+        )
+        monkeypatch.setattr(dts_lookup, "zephyr_variant", lambda: variant)
+        monkeypatch.setattr(dts_lookup, "zephyr_manifest", lambda: manifest)
+        tables = {
+            "zephyr": (
+                "4.5.0",
+                {
+                    BOARD: _ROW,
+                    "nucleo_c071rb": {**_ROW, "variant": "STM32C0"},
+                    "zephyr_only": _ROW,
+                },
+            ),
+            "ncs": ("3.4.0", {BOARD: _ROW}),
+        }
+        for framework_type, (table_version, boards) in tables.items():
+            name = f"esphome.components.stm32.{framework_type}_boards"
+            module = ModuleType(name)
+            module.VERSION = table_version
+            module.BOARDS = boards
+            monkeypatch.setitem(sys.modules, name, module)
+        CORE.data[KEY_CORE] = {
+            KEY_FRAMEWORK_VERSION: cv.Version.parse(version),
+            KEY_TARGET_PLATFORM: "stm32",
+        }
+        return edt
+
+    return _set
+
+
+def _lookups(board: str) -> tuple[object, ...]:
+    return (
+        get_rng_node_label(board, "st,stm32-rng"),
+        get_watchdog_node_label(board),
+        [resolve_uart_node_label(board, f"UART{i}") for i in range(2)],
+    )
+
+
+@pytest.mark.parametrize(
+    ("manifest", "version"), [(ZEPHYR_MAINLINE, "4.5.0"), (_NCS, "3.4.0")]
+)
+def test_lookups_read_the_board_table(
+    board_table: Callable[..., _FakeEdt],
+    monkeypatch: pytest.MonkeyPatch,
+    manifest: ZephyrManifest,
+    version: str,
+) -> None:
+    board_table(manifest, version)
+
+    def no_devicetree(board: str) -> None:
+        raise AssertionError(f"read the devicetree of {board}")
+
+    monkeypatch.setattr(dts_lookup, "_get_edt", no_devicetree)
+    assert _lookups(BOARD) == ("rng", ("iwdg", True), ["usart2", "lpuart1"])
+
+
+def test_a_lookup_missing_from_the_board_table_reads_the_devicetree(
+    board_table: Callable[..., _FakeEdt],
+) -> None:
+    edt = board_table()
+    # Another compatible's RNG, which the generator never looked up
+    assert get_rng_node_label(BOARD, "st,stm32-rng-noirq") is None
+    assert edt.scans == 1
+
+
+@pytest.mark.parametrize(
+    ("board", "manifest", "version"),
+    [
+        # Not in the table
+        ("nucleo_c5a3zg", ZEPHYR_MAINLINE, "4.5.0"),
+        # Another variant's board
+        ("nucleo_c071rb", ZEPHYR_MAINLINE, "4.5.0"),
+        # Each table was made at its VERSION
+        (BOARD, ZEPHYR_MAINLINE, "4.6.0"),
+        (BOARD, _NCS, "3.5.0"),
+        # Not in the table of the build's framework type
+        ("zephyr_only", _NCS, "3.4.0"),
+    ],
+)
+def test_lookups_read_the_devicetree_without_a_table_row(
+    board_table: Callable[..., _FakeEdt],
+    board: str,
+    manifest: ZephyrManifest,
+    version: str,
+) -> None:
+    board_table(manifest, version)
+    assert _lookups(board) == ("rng2", ("wwdg", False), ["usart1", "usart3"])

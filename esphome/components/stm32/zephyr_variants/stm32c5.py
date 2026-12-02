@@ -12,6 +12,7 @@ from esphome.components.zephyr.dts_lookup import get_rng_node_label
 from esphome.components.zephyr.variants import (
     ZEPHYR_MAINLINE,
     ZephyrVariant,
+    qualify_board,
     resolve_variant,
     set_variant_core_data,
 )
@@ -23,8 +24,6 @@ from . import stm32_family
 
 _LOGGER = logging.getLogger(__name__)
 
-_RNG_COMPAT: str = "st,stm32-rng"
-
 # The largest C5 Nucleo (1M flash, 256K RAM)
 _DEFAULT_BOARD = "nucleo_c5a3zg"
 
@@ -33,11 +32,14 @@ VARIANT: ZephyrVariant = ZephyrVariant(
     family_module=stm32_family,
     manifest=ZEPHYR_MAINLINE,
     toolchain="arm-zephyr-eabi",
+    soc_series="stm32c5x",
+    rng_compat="st,stm32-rng",
 )
 
 
 def config_schema(config: ConfigType) -> ConfigType:
     config = {CONF_BOARD: _DEFAULT_BOARD, **config}
+    config[CONF_BOARD] = qualify_board(VARIANT, config[CONF_BOARD])
     resolved = resolve_variant(VARIANT, config, "mainline STM32 support")
     set_variant_core_data(resolved, config, bootloader="")
     return config
@@ -53,7 +55,7 @@ def to_code(config: ConfigType) -> None:
     # random_bytes() needs an entropy source: Zephyr's zephyr,entropy choice, else the
     # SoC's RNG, else Zephyr's test generator
     board = config[CONF_BOARD]
-    if (rng_label := get_rng_node_label(board, _RNG_COMPAT)) is not None:
+    if (rng_label := get_rng_node_label(board, VARIANT.rng_compat)) is not None:
         zephyr_add_prj_conf("ENTROPY_GENERATOR", True)
         zephyr_add_overlay(f'&{rng_label} {{ status = "okay"; }};')
     else:
@@ -61,6 +63,6 @@ def to_code(config: ConfigType) -> None:
             "Board '%s' has no labelled zephyr,entropy or %s node, so random numbers "
             "come from Zephyr's test generator and are not cryptographically secure",
             board,
-            _RNG_COMPAT,
+            VARIANT.rng_compat,
         )
         zephyr_add_prj_conf("TEST_RANDOM_GENERATOR", True)

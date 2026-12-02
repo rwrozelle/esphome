@@ -60,6 +60,15 @@ class ZephyrVariant:
     alt_manifests: tuple[ZephyrManifest, ...] = ()
     # Zephyr SDK toolchain, e.g. "arm-zephyr-eabi"
     toolchain: str
+    # Zephyr's SoC and CPU cluster of this chip, e.g. "nrf5340" and "cpuapp", which
+    # qualify_board() adds to a bare board name; None for a variant of several SoCs
+    soc: str | None = None
+    qualifier: str | None = None
+    # Zephyr's SoC series of a variant without `soc`, from its soc.yml, e.g.
+    # "stm32c5x"; the board table generator finds the variant's boards by it
+    soc_series: str | None = None
+    # The compatible of the chips' RNG node, e.g. "st,stm32-rng"
+    rng_compat: str
 
     @property
     def manifests(self) -> tuple[ZephyrManifest, ...]:
@@ -134,6 +143,17 @@ def _release_order(version: cv.Version) -> tuple[int, int, int, bool, str, int]:
         suffix[1],
         int(suffix[2] or 0),
     )
+
+
+def qualify_board(variant: ZephyrVariant, board: str) -> str:
+    """`board` as Zephyr's full target, board/soc[/qualifier], when the variant has a
+    `soc`; a board that already has a "/" is left as it is."""
+    if "/" in board or variant.soc is None:
+        return board
+    qualified = f"{board}/{variant.soc}"
+    if variant.qualifier:
+        qualified += f"/{variant.qualifier}"
+    return qualified
 
 
 def resolve_variant(
