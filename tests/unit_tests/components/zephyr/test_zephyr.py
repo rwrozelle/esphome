@@ -9,6 +9,7 @@ import pytest
 
 from esphome.components.stm32.zephyr_variants import stm32c5
 from esphome.components.zephyr import (
+    dts_lookup,
     framework,
     run_compile,
     zephyr_data,
@@ -23,7 +24,7 @@ from esphome.core import CORE, EsphomeError
 def stm32c5_config(monkeypatch: pytest.MonkeyPatch) -> None:
     CORE.data[KEY_CORE] = {}
     stm32c5.config_schema({CONF_FRAMEWORK: {}})
-    monkeypatch.setattr(stm32c5, "get_rng_node_label", lambda board, compat: "rng")
+    monkeypatch.setattr(dts_lookup, "get_rng_node_label", lambda board, compat: "rng")
 
 
 @pytest.fixture
