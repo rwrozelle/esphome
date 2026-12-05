@@ -14,7 +14,14 @@ import sys
 from types import ModuleType
 from typing import Any, NamedTuple
 
-from esphome.const import CONF_FRAMEWORK, CONF_TYPE, KEY_CORE, KEY_TARGET_PLATFORM
+from esphome.const import (
+    CONF_ENVIRONMENT_VARIABLES,
+    CONF_ESPHOME,
+    CONF_FRAMEWORK,
+    CONF_TYPE,
+    KEY_CORE,
+    KEY_TARGET_PLATFORM,
+)
 from esphome.core import CORE, EsphomeError
 
 from .dts_lookup import board_table_lookups
@@ -162,6 +169,7 @@ def board_tables(
             variant = module.VARIANT
             for manifest in variant.manifests:
                 CORE.reset()
+                CORE.config = {CONF_ESPHOME: {CONF_ENVIRONMENT_VARIABLES: {}}}
                 CORE.build_path = build_path
                 CORE.data[KEY_CORE] = {KEY_TARGET_PLATFORM: platform}
                 # Sets the variant, the manifest and its default version
