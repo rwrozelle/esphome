@@ -13,7 +13,7 @@ import re
 import subprocess
 import sys
 from types import ModuleType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
 
@@ -30,6 +30,9 @@ from .framework import (
     get_build_paths,
     install_toolchain,
 )
+
+if TYPE_CHECKING:
+    from .variants import ZephyrVariant
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -179,6 +182,8 @@ def _reuse_or_build_edt(board: str) -> Any:
         # A run that doesn't finish must leave nothing to reuse or read
         args_file.unlink(missing_ok=True)
         edt_pickle.unlink(missing_ok=True)
+        # Zephyr before 4.5 doesn't write it, so a list from another SDK's run would stay
+        (out_dir / _BINDINGS_USED).unlink(missing_ok=True)
         app_dir.mkdir(parents=True, exist_ok=True)
         # Zephyr's configuration_files.cmake stops without one
         (app_dir / "prj.conf").touch()
@@ -261,7 +266,12 @@ def _input_files(out_dir: Path, app_dir: Path) -> list[Path]:
     target, *sources = re.split(r"(?<!\\)\s+", deps.replace("\\\n", " ").strip())
     if not target.endswith(":") or not sources:
         raise ValueError(f"{_DTS_DEPS} lists no sources")
-    bindings = (out_dir / _BINDINGS_USED).read_text(encoding="utf-8").splitlines()
+    try:
+        bindings = (out_dir / _BINDINGS_USED).read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        # Zephyr before 4.5 (NCS 3.4, silabs) doesn't list them; they change only
+        # with the SDK, which is part of the run's arguments
+        bindings = []
     board_dirs = _board_dirs(out_dir.parent / _BUILD_INFO)
     # Zephyr only reads the main folder's, and only when they exist
     board_cmake = [
@@ -338,7 +348,7 @@ def _rerun_reason(
     return None
 
 
-def _get_edt(board: str) -> Any:
+def get_edt(board: str) -> Any:
     """The parsed devicetree of `board`, read once per board and build. Raises
     EsphomeError when it can't be read."""
     # Set with the variant; nrf52 has none
@@ -354,15 +364,20 @@ def _get_edt(board: str) -> Any:
     return cache[board]
 
 
-def _cached_for_board[T](board: str, name: Hashable, build: Callable[[], T]) -> T:
-    """`build()`'s result for `board`, worked out once per board and build; nothing
+def _cached_for_board[T](
+    board: str,
+    name: Hashable,
+    build: Callable[[], T],
+    from_row: Callable[[Mapping[str, Any]], T] | None,
+) -> T:
+    """A lookup's answer for `board`, worked out once per board and build; nothing
     is kept when it raises. `name` tells the lookups apart, with their arguments.
-    The board table's answer for `name`, when it has one, replaces `build()`."""
+    `from_row` works it out from the board table's row when the build can use one,
+    else `build()` from the devicetree; None when the table can't answer it."""
     cache = CORE.data[KEY_ZEPHYR].setdefault(KEY_BOARD_LOOKUP_CACHE, {})
     if (key := (board, name)) not in cache:
-        row = _board_table_row(board)
-        if row is not None and name in (lookups := row["lookups"]):
-            cache[key] = lookups[name]
+        if from_row is not None and (row := _board_table_row(board)) is not None:
+            cache[key] = from_row(row)
         else:
             cache[key] = build()
     return cache[key]
@@ -397,12 +412,15 @@ def _bus_node_labels(board: str, bus: str) -> list[str]:
     vendors name these nodes too differently for a label pattern. Read once per
     board, with one warning for the nodes ESPHome can't name."""
     return _cached_for_board(
-        board, ("bus", bus), lambda: _scan_bus_node_labels(board, bus)
+        board,
+        ("bus", bus),
+        lambda: _scan_bus_node_labels(board, bus),
+        lambda row: [node["name"] for node in row.get(bus, [])],
     )
 
 
 def _scan_bus_node_labels(board: str, bus: str) -> list[str]:
-    edt = _get_edt(board)
+    edt = get_edt(board)
     enabled: list[str] = []
     disabled: list[str] = []
     unlabeled: list[str] = []
@@ -440,12 +458,12 @@ def _find_node_label_by_compat(board: str, compat: str) -> str | None:
     not, or None if the board has no labelled one. Read once per board."""
 
     def build() -> str | None:
-        for node in _get_edt(board).nodes:
+        for node in get_edt(board).nodes:
             if compat in node.compats and node.labels:
                 return node.labels[0]
         return None
 
-    return _cached_for_board(board, ("compat", compat), build)
+    return _cached_for_board(board, ("compat", compat), build, None)
 
 
 def get_rng_node_label(board: str, compat: str) -> str | None:
@@ -454,12 +472,19 @@ def get_rng_node_label(board: str, compat: str) -> str | None:
     has a label. Read once per board and ``compat``."""
 
     def build() -> str | None:
-        node = _get_edt(board).chosen_node("zephyr,entropy")
-        if node is not None and node.labels:
-            return node.labels[0]
+        if (label := _chosen_label(board, "zephyr,entropy")) is not None:
+            return label
         return _find_node_label_by_compat(board, compat)
 
-    return _cached_for_board(board, ("rng", compat), build)
+    def from_row(row: Mapping[str, Any]) -> str | None:
+        if (entropy := row.get("entropy")) is not None:
+            return entropy
+        # The table lists the nodes of the variant's own compatible only
+        if compat != zephyr_variant().rng_compat:
+            return build()
+        return next((node["name"] for node in row.get("rng", [])), None)
+
+    return _cached_for_board(board, ("rng", compat), build, from_row)
 
 
 def get_watchdog_node_label(board: str) -> tuple[str | None, bool]:
@@ -470,11 +495,27 @@ def get_watchdog_node_label(board: str) -> tuple[str | None, bool]:
     enabled, so the guess replaces it with a warning. The label is None when the
     board has no watchdog node to use, which a caller that turns the watchdog on
     must report. Read once per board."""
-    return _cached_for_board(board, "watchdog", lambda: _find_watchdog(board))
+    return _cached_for_board(
+        board, "watchdog", lambda: _find_watchdog(board), _watchdog_from_row
+    )
+
+
+def _watchdog_from_row(row: Mapping[str, Any]) -> tuple[str | None, bool]:
+    nodes = row.get("watchdog", [])
+    for node in nodes:
+        if node.get("watchdog0"):
+            return node["name"], node["enabled"]
+    candidates = [node for node in nodes if node["enabled"]] or nodes
+    return (candidates[0]["name"] if candidates else None), False
+
+
+def _binding_folder(node: Any) -> str | None:
+    """The name of the folder of the node's binding, such as "watchdog"."""
+    return Path(node.binding_path).parent.name if node.binding_path else None
 
 
 def _find_watchdog(board: str) -> tuple[str | None, bool]:
-    edt = _get_edt(board)
+    edt = get_edt(board)
     aliased = None
     for node in edt.nodes:
         if "watchdog0" in node.aliases:
@@ -487,9 +528,7 @@ def _find_watchdog(board: str) -> tuple[str | None, bool]:
     watchdogs = [
         node
         for node in edt.nodes
-        if node.binding_path
-        and Path(node.binding_path).parent.name == "watchdog"
-        and node.labels
+        if _binding_folder(node) == "watchdog" and node.labels
     ]
     # Enabled ones first; sort() keeps devicetree order otherwise
     watchdogs.sort(key=lambda node: node.status != "okay")
@@ -507,10 +546,17 @@ def _find_watchdog(board: str) -> tuple[str | None, bool]:
 
 def get_console_uart_label(board: str) -> str | None:
     """The label of the board's ``zephyr,console`` UART, which is UART0, or None."""
-    node = _get_edt(board).chosen_node("zephyr,console")
-    if node is None or not node.labels:
-        return None
-    return node.labels[0]
+    return _cached_for_board(
+        board,
+        ("chosen", "console"),
+        lambda: _chosen_label(board, "zephyr,console"),
+        lambda row: row.get("console"),
+    )
+
+
+def _chosen_label(board: str, chosen: str) -> str | None:
+    node = get_edt(board).chosen_node(chosen)
+    return node.labels[0] if node is not None and node.labels else None
 
 
 def get_uart_controller_labels(board: str) -> list[str]:
@@ -518,24 +564,20 @@ def get_uart_controller_labels(board: str) -> list[str]:
     return _bus_node_labels(board, "uart")
 
 
-def _discover_uart_node_labels(board: str) -> dict[str, str]:
+def uart_node_label_map(board: str) -> dict[str, str]:
     """UART0, UART1, ... mapped to the board's labels: the console first, if it has
     one, then the others by label, enabled ones first. These are not the hardware
     numbers and can shift when a board file enables another UART."""
-
-    def build() -> dict[str, str]:
-        labels = get_uart_controller_labels(board)
-        if (console := get_console_uart_label(board)) is not None:
-            labels = [console] + [label for label in labels if label != console]
-        return {f"UART{i}": label for i, label in enumerate(labels)}
-
-    return _cached_for_board(board, "uart_map", build)
+    labels = get_uart_controller_labels(board)
+    if (console := get_console_uart_label(board)) is not None:
+        labels = [console] + [label for label in labels if label != console]
+    return {f"UART{i}": label for i, label in enumerate(labels)}
 
 
 def resolve_uart_node_label(board: str, hw_uart: str) -> str:
     """The devicetree label of ``hw_uart`` ("UART0", "UART1", ...) on ``board``.
     Runs during code generation, so it raises EsphomeError."""
-    mapping = _discover_uart_node_labels(board)
+    mapping = uart_node_label_map(board)
     if (label := mapping.get(hw_uart)) is None:
         raise EsphomeError(
             f"Board '{board}' has no '{hw_uart}': its devicetree has "
@@ -546,13 +588,49 @@ def resolve_uart_node_label(board: str, hw_uart: str) -> str:
     return label
 
 
-def board_table_lookups(board: str, rng_compat: str) -> dict[Hashable, Any]:
-    """The answers the board table stores for `board`, by their names in the lookup
-    cache: the lookups a build of a variant with `rng_compat` makes. A change to
-    what they return, or a new lookup here (SPI, say), needs the tables regenerated
-    with script/generate-zephyr-boards.py."""
-    return {
-        "uart_map": _discover_uart_node_labels(board),
-        "watchdog": get_watchdog_node_label(board),
-        ("rng", rng_compat): get_rng_node_label(board, rng_compat),
-    }
+def board_row(board: str, variant: "ZephyrVariant") -> dict[str, Any]:
+    """The devicetree facts the board table stores for `board` of `variant`, which
+    every lookup works its answer out from. A change to them needs the tables
+    regenerated with script/generate-zephyr-boards.py."""
+    edt = get_edt(board)
+    row: dict[str, Any] = {}
+
+    def put(key: str, value: Any) -> None:
+        # A key with nothing to say is left out
+        if value:
+            row[key] = value
+
+    def entry(node: Any, **extra: Any) -> dict[str, Any]:
+        fields = {"name": node.labels[0], "enabled": node.status == "okay"}
+        return fields | {k: v for k, v in extra.items() if v is not None}
+
+    def nodes(match: Callable[[Any], bool], **extra: Callable[[Any], Any]) -> list:
+        return [
+            entry(node, **{k: f(node) for k, f in extra.items()})
+            for node in edt.nodes
+            if node.labels and match(node)
+        ]
+
+    put("console", _chosen_label(board, "zephyr,console"))
+    put("entropy", _chosen_label(board, "zephyr,entropy"))
+    put(
+        "uart",
+        [entry(edt.label2node[label]) for label in get_uart_controller_labels(board)],
+    )
+    for node in edt.nodes:
+        if "watchdog0" in node.aliases and not node.labels:
+            raise EsphomeError(
+                f"Board {board}: its watchdog0 alias names {node.path}, which has "
+                "no label"
+            )
+    put(
+        "watchdog",
+        nodes(
+            lambda node: (
+                "watchdog0" in node.aliases or _binding_folder(node) == "watchdog"
+            ),
+            watchdog0=lambda node: True if "watchdog0" in node.aliases else None,
+        ),
+    )
+    put("rng", nodes(lambda node: variant.rng_compat in node.compats))
+    return row

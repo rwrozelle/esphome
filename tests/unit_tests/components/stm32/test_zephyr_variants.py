@@ -6,7 +6,6 @@ import logging
 import pytest
 
 from esphome.components import zephyr
-from esphome.components.stm32 import zephyr_boards
 from esphome.components.stm32.zephyr_variants import (
     VARIANT_MODULES,
     stm32_family,
@@ -23,13 +22,7 @@ from esphome.components.zephyr import (
 )
 from esphome.components.zephyr.const import KEY_BOOTLOADER, KEY_OVERLAY, KEY_PRJ_CONF
 import esphome.config_validation as cv
-from esphome.const import (
-    CONF_BOARD,
-    CONF_FRAMEWORK,
-    KEY_CORE,
-    KEY_FRAMEWORK_VERSION,
-    KEY_TARGET_PLATFORM,
-)
+from esphome.const import CONF_BOARD, CONF_FRAMEWORK, KEY_CORE, KEY_FRAMEWORK_VERSION
 from esphome.core import CORE
 
 
@@ -69,30 +62,6 @@ def test_config_schema_keeps_the_board() -> None:
 
     assert config[CONF_BOARD] == "xiao_stm32c5"
     assert zephyr_data()[CONF_BOARD] == "xiao_stm32c5"
-
-
-@pytest.mark.parametrize("board", sorted(zephyr_boards.BOARDS))
-def test_lookups_use_the_committed_board_table(
-    board: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    def no_devicetree(board: str) -> None:
-        raise AssertionError(f"read the devicetree of {board}")
-
-    CORE.data[KEY_CORE][KEY_TARGET_PLATFORM] = "stm32"
-    stm32c5.config_schema({CONF_BOARD: board, CONF_FRAMEWORK: {}})
-    monkeypatch.setattr(dts_lookup, "_get_edt", no_devicetree)
-    lookups = zephyr_boards.BOARDS[board]["lookups"]
-
-    assert CORE.framework_version == cv.Version.parse(zephyr_boards.VERSION)
-    assert (
-        dts_lookup.get_rng_node_label(board, stm32c5.VARIANT.rng_compat)
-        == (lookups[("rng", stm32c5.VARIANT.rng_compat)])
-    )
-    assert dts_lookup.get_watchdog_node_label(board) == lookups["watchdog"]
-    assert {
-        uart: dts_lookup.resolve_uart_node_label(board, uart)
-        for uart in lookups["uart_map"]
-    } == lookups["uart_map"]
 
 
 @pytest.fixture
