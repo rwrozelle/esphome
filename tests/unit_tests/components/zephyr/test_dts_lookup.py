@@ -1328,14 +1328,14 @@ def _every_lookup(board: str) -> tuple[object, ...]:
 )
 def test_board_row_answers_every_lookup_as_the_devicetree_does(
     board_table: Callable[..., _FakeEdt],
-    board_edt: Callable[..., _FakeEdt],
     monkeypatch: pytest.MonkeyPatch,
     nodes: list[_FakeNode],
     chosen: dict[str, str],
 ) -> None:
     board_table()
     by_label = {node.labels[0]: node for node in nodes}
-    board_edt(nodes, {name: by_label[label] for name, label in chosen.items()})
+    edt = _FakeEdt(nodes, {name: by_label[label] for name, label in chosen.items()})
+    monkeypatch.setattr(dts_lookup, "get_edt", lambda board: edt)
     variant = dts_lookup.zephyr_variant()
     table = sys.modules["esphome.components.stm32.zephyr_boards"]
     monkeypatch.setattr(table, "BOARDS", {})
@@ -1345,7 +1345,7 @@ def test_board_row_answers_every_lookup_as_the_devicetree_does(
     def no_devicetree(board: str) -> None:
         raise AssertionError(f"read the devicetree of {board}")
 
-    CORE.data[KEY_ZEPHYR] = {}
+    CORE.data[KEY_ZEPHYR][KEY_BOARD_LOOKUP_CACHE] = {}
     monkeypatch.setattr(dts_lookup, "get_edt", no_devicetree)
     monkeypatch.setattr(table, "BOARDS", {BOARD: row})
     assert _every_lookup(BOARD) == from_devicetree
