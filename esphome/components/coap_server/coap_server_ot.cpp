@@ -260,10 +260,12 @@ void CoapServerOT::handle_well_known_core(void *context, otMessage *message, con
 
 #if !(defined(USE_ZEPHYR) && !defined(CONFIG_OPENTHREAD_COAP_BLOCK))
   if (has_block2) {
-    // Echo Block2 back with NUM=0, M=1: ProcessBlockwiseSend reads this to drive the first block,
+    // Echo Block2 back with NUM=0: ProcessBlockwiseSend reads this to drive the first block,
     // then caches the response (mLastResponse) so ProcessBlock2Request can serve blocks 1+.
+    // OT never updates M from the transmit hook, so it must be right here.
     auto szx = static_cast<otCoapBlockSzx>(block2_value & 0x7);
-    SuccessOrExit(error = otCoapMessageAppendBlock2Option(response, 0, true, szx));
+    const bool more = self->link_format_size_ > (16u << szx);
+    SuccessOrExit(error = otCoapMessageAppendBlock2Option(response, 0, more, szx));
     SuccessOrExit(error = otCoapMessageSetPayloadMarker(response));
     SuccessOrExit(error = otCoapSendResponseBlockWise(instance, response, message_info, &self->wk_source_,
                                                       &CoapServerOT::source_transmit_hook));
@@ -356,8 +358,8 @@ void CoapServerOT::handle_entity_request(ehCoapResource *resource, otMessage *me
   otInstance *instance = this->instance_;
   uint8_t payload_buffer[COAP_PAYLOAD_MAX_SIZE];
   size_t payload_len = 0;
-  uint16_t msg_offset;
-  uint16_t msg_len;
+  uint16_t msg_offset{0};
+  uint16_t msg_len{0};
 
   this->touch_client_(*message_info);
 
