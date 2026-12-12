@@ -200,7 +200,7 @@ static void esphome_socket_event_callback(struct netconn *conn, enum netconn_evt
     // lwIP's delayed ACK waits for its TCP timer, past the 0.5 s RFC 1122 allows, and the sender resends
     // meanwhile. Usually called from tcp_input(), whose tcp_output() then sends this ACK at once, so a
     // reply sent right after can no longer carry it.
-    if (len > 0 && NETCONNTYPE_GROUP(conn->type) == NETCONN_TCP && conn->pcb.tcp != NULL)
+    if (len > 0 && NETCONNTYPE_GROUP(conn->type) == NETCONN_TCP)
       tcp_set_flags(conn->pcb.tcp, TF_ACK_NOW);
 #endif
 #ifdef USE_OTA_PLATFORM_ESPHOME
