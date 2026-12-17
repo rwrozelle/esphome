@@ -1887,6 +1887,7 @@ void APIConnection::on_hello_request(const HelloRequest &msg) {
     DisconnectRequest req;
     req.reason = enums::DISCONNECT_REASON_PROVISIONING_CLOSED;
     this->send_or_fatal_(req);
+    this->flags_.next_close = true;
     return;
   }
 #endif
@@ -2307,6 +2308,9 @@ bool APIConnection::send_buffer(ProtoWriteBuffer buffer, uint16_t message_type) 
   if (!this->helper_->can_write_without_blocking())
     this->wake_server_loop_();
 #endif
+#ifdef USE_API_RESPONSE_QUICK_FETCH
+  this->parent_->start_response_quick_fetch();
+#endif
   // Do not set last_traffic_ on send
   return true;
 }
@@ -2488,6 +2492,10 @@ void APIConnection::process_batch_multi_(APIBuffer &shared_buf, size_t num_items
     if (err != APIError::OK && err != APIError::WOULD_BLOCK) {
       this->fatal_error_with_log_(LOG_STR("Batch write failed"), err);
     }
+#ifdef USE_API_RESPONSE_QUICK_FETCH
+    if (err == APIError::OK)
+      this->parent_->start_response_quick_fetch();
+#endif
 
 #ifdef HAS_PROTO_MESSAGE_DUMP
     // Log messages after send attempt for VV debugging

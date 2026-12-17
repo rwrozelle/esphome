@@ -100,6 +100,11 @@ class APIServer final : public Component
   void on_ethernet_connect_state(bool /*connected*/) override { this->enable_loop_soon_any_context(); }
 #endif
 #endif
+#ifdef USE_API_RESPONSE_QUICK_FETCH
+  /// After a write: a sleepy Thread child polls its parent until every client has acknowledged what was sent,
+  /// instead of leaving the ACK at the parent until its next poll
+  void start_response_quick_fetch();
+#endif
 #ifdef USE_LOGGER
   void on_log(uint8_t level, const char *tag, const char *message, size_t message_len);
 #endif
@@ -276,12 +281,6 @@ class APIServer final : public Component
   void get_home_assistant_state(std::string entity_id, optional<std::string> attribute,
                                 std::function<void(StringRef)> &&f);
 
-  // Legacy std::string overload (for custom_api_device.h - converts StringRef to std::string for callback)
-  void subscribe_home_assistant_state(std::string entity_id, optional<std::string> attribute,
-                                      std::function<void(const std::string &)> &&f);
-  void get_home_assistant_state(std::string entity_id, optional<std::string> attribute,
-                                std::function<void(const std::string &)> &&f);
-
   /// Call every subscription that matches a state from Home Assistant; state must be null-terminated
   ESPHOME_ALWAYS_INLINE void dispatch_home_assistant_state(const HomeAssistantStateResponse &msg) {
     // Counted subscriptions first, then the extra ones
@@ -352,6 +351,9 @@ class APIServer final : public Component
 #endif
 
  protected:
+#ifdef USE_API_RESPONSE_QUICK_FETCH
+  bool all_clients_acked_() const;
+#endif
   /// Sends an entity's state to every client subscribed to states; shared by all on_*_update() callbacks
   void on_entity_state_(EntityBase &obj, uint16_t message_type, uint8_t estimated_size);
   void send_entity_state_(EntityBase &obj, uint16_t message_type, uint8_t estimated_size);
@@ -488,6 +490,9 @@ class APIServer final : public Component
   uint16_t batch_delay_{100};  // Keep in sync with DEFAULT_BATCH_DELAY in __init__.py
   uint8_t listen_backlog_{4};  // Keep in sync with DEFAULT_LISTEN_BACKLOG in __init__.py
   bool shutting_down_ = false;
+#ifdef USE_API_RESPONSE_QUICK_FETCH
+  uint8_t response_quick_fetch_slot_{0};
+#endif
 #ifdef USE_API_HOMEASSISTANT_ACTION_RESPONSES
   bool action_response_unsent_{false};  // a pending call waits for its "Not sent"
 #endif

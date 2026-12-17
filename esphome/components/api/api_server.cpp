@@ -15,6 +15,9 @@
 #ifdef USE_API_HOMEASSISTANT_SERVICES
 #include "homeassistant_service.h"
 #endif
+#ifdef USE_API_RESPONSE_QUICK_FETCH
+#include "esphome/components/openthread/openthread.h"
+#endif
 
 #ifdef USE_LOGGER
 #include "esphome/components/logger/logger.h"
@@ -90,6 +93,11 @@ void APIServer::setup() {
 #endif
 #endif
 
+#ifdef USE_API_RESPONSE_QUICK_FETCH
+  this->response_quick_fetch_slot_ = openthread::global_openthread_component->register_response_quick_fetch(
+      {this, [](void *self) { return static_cast<APIServer *>(self)->all_clients_acked_(); }});
+#endif
+
 #ifdef USE_LOGGER
   if (logger::global_logger != nullptr) {
     logger::global_logger->add_log_callback(
@@ -126,6 +134,8 @@ void APIServer::setup() {
         if (!c->send_message(req)) {
           API_LOG_MSG_DROPPED(TAG, "Disconnect request");
         }
+        // Close it even if the client ignores the request
+        c->flags_.next_close = true;
       }
     });
   }
@@ -628,21 +638,20 @@ void APIServer::add_extra_state_subscription_(const HomeAssistantStateSubscripti
 }
 
 // Strings and callback of a std::string subscription; never freed, so the record's pointers stay valid
-template<typename F> struct OwnedStateSubscription {
+struct OwnedStateSubscription {
   std::string entity_id;
   std::string attribute;
-  F callback;
+  std::function<void(StringRef)> callback;
 };
 
-template<typename F>
 static APIServer::HomeAssistantStateSubscription make_owned_state_subscription(std::string entity_id,
-                                                                               optional<std::string> attribute, F &&f,
+                                                                               optional<std::string> attribute,
+                                                                               std::function<void(StringRef)> &&f,
                                                                                bool once) {
   // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
-  auto *owned = new OwnedStateSubscription<std::decay_t<F>>{
-      std::move(entity_id), attribute.has_value() ? std::move(*attribute) : std::string(), std::forward<F>(f)};
+  auto *owned = new OwnedStateSubscription{std::move(entity_id),
+                                           attribute.has_value() ? std::move(*attribute) : std::string(), std::move(f)};
   return {owned->entity_id.c_str(), attribute.has_value() ? owned->attribute.c_str() : nullptr,
-          // A legacy std::string callback gets a copy through StringRef's conversion
           Callback<void(StringRef)>::create([owned](StringRef state) { owned->callback(state); }), once,
           APIServer::HomeAssistantStateSubscription::unsent_entity_id_len(owned->entity_id.size(), once)};
 }
@@ -656,19 +665,6 @@ void APIServer::subscribe_home_assistant_state(std::string entity_id, optional<s
 
 void APIServer::get_home_assistant_state(std::string entity_id, optional<std::string> attribute,
                                          std::function<void(StringRef)> &&f) {
-  this->add_extra_state_subscription_(
-      make_owned_state_subscription(std::move(entity_id), std::move(attribute), std::move(f), true));
-}
-
-// Legacy std::string callback (for custom_api_device.h)
-void APIServer::subscribe_home_assistant_state(std::string entity_id, optional<std::string> attribute,
-                                               std::function<void(const std::string &)> &&f) {
-  this->add_extra_state_subscription_(
-      make_owned_state_subscription(std::move(entity_id), std::move(attribute), std::move(f), false));
-}
-
-void APIServer::get_home_assistant_state(std::string entity_id, optional<std::string> attribute,
-                                         std::function<void(const std::string &)> &&f) {
   this->add_extra_state_subscription_(
       make_owned_state_subscription(std::move(entity_id), std::move(attribute), std::move(f), true));
 }
@@ -859,6 +855,22 @@ void APIConnection::send_shutdown_disconnect_() {
     this->make_batch_due_now_();
   }
 }
+
+#ifdef USE_API_RESPONSE_QUICK_FETCH
+void APIServer::start_response_quick_fetch() {
+  // Cleared while OpenThread tears down, which can come before the API's last writes
+  if (openthread::global_openthread_component != nullptr)
+    openthread::global_openthread_component->start_response_quick_fetch(this->response_quick_fetch_slot_);
+}
+
+bool APIServer::all_clients_acked_() const {
+  for (const auto &client : this->active_clients()) {
+    if (!client->helper_->all_sent_acked())
+      return false;
+  }
+  return true;
+}
+#endif
 
 void APIServer::on_shutdown() {
   this->shutting_down_ = true;
