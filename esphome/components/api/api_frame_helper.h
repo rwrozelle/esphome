@@ -120,6 +120,9 @@ class APIFrameHelper {
 #ifdef USE_API_RESPONSE_QUICK_FETCH
   bool all_sent_acked() const { return this->socket_->all_sent_acked(); }
 #endif
+#ifdef USE_API_KEEPALIVE_TCP_ACK
+  uint32_t last_acked() const { return this->socket_->last_acked(); }
+#endif
   void close() {
     if (this->state_ == State::CLOSED)
       return;

@@ -124,6 +124,13 @@ inline bool Socket::all_sent_acked() const {
 #endif
   return false;
 }
+
+#ifdef USE_API_KEEPALIVE_TCP_ACK
+/// See esphome_lwip_last_acked(); 0 also when the socket is not loop monitored.
+inline uint32_t Socket::last_acked() const {
+  return this->cached_sock_ != nullptr ? esphome_lwip_last_acked(this->cached_sock_) : 0;
+}
+#endif
 #endif
 
 /// Create a socket of the given domain, type and protocol.

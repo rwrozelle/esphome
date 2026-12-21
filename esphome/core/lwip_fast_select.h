@@ -85,6 +85,11 @@ bool esphome_lwip_set_nodelay(struct lwip_sock *sock, bool enable);
 /// socket and a connection that is gone, since nothing on it can still be acknowledged; true is not proof of delivery.
 bool esphome_lwip_tcp_all_acked(struct lwip_sock *sock);
 
+#ifdef USE_API_KEEPALIVE_TCP_ACK
+/// millis() when the TCP peer last acknowledged data, 0 if never. Needs a hooked socket.
+uint32_t esphome_lwip_last_acked(struct lwip_sock *sock);
+#endif
+
 #ifdef __cplusplus
 }
 #endif

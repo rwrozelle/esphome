@@ -173,6 +173,7 @@ CONF_EXAMPLE = "example"
 CONF_REQUIRED = "required"
 CONF_HOMEASSISTANT_SERVICES = "homeassistant_services"
 CONF_HOMEASSISTANT_STATES = "homeassistant_states"
+CONF_KEEPALIVE_TCP_ACK = "keepalive_tcp_ack"
 CONF_LISTEN_BACKLOG = "listen_backlog"
 CONF_MAX_SEND_QUEUE = "max_send_queue"
 CONF_ON_CLIENT_SYNCED = "on_client_synced"
@@ -495,6 +496,7 @@ CONFIG_SCHEMA = cv.All(
             ): cv.time_period_range(
                 cv.positive_time_period_seconds, min="60s", max="1h"
             ),
+            cv.Optional(CONF_KEEPALIVE_TCP_ACK, default=False): cv.boolean,
             cv.Optional(
                 CONF_BATCH_DELAY, default=DEFAULT_BATCH_DELAY
             ): cv.uint16_milliseconds(),
@@ -621,11 +623,21 @@ def _action_strings(
     return strings
 
 
-def _validate_wizard(config: ConfigType) -> None:
+def _final_validate(config: ConfigType) -> None:
+    from esphome.components import socket
+
     wizard.final_validate(config)
+    if config[CONF_KEEPALIVE_TCP_ACK] and not (
+        CORE.is_esp32 and socket.fast_select_enabled()
+    ):
+        raise cv.Invalid(
+            f"{CONF_KEEPALIVE_TCP_ACK} needs an ESP32 with a socket implementation "
+            "other than lwip_tcp",
+            path=[CONF_KEEPALIVE_TCP_ACK],
+        )
 
 
-FINAL_VALIDATE_SCHEMA = _validate_wizard
+FINAL_VALIDATE_SCHEMA = _final_validate
 
 
 def _add_action_strings(index: int, strings: list[str | None]) -> MockObj:
@@ -681,6 +693,9 @@ async def to_code(config: ConfigType) -> None:
     cg.add_define("API_KEEPALIVE_TIMEOUT_MS", keepalive.total_milliseconds)
     if keepalive != cv.time_period(DEFAULT_KEEPALIVE):
         cg.add_define("USE_API_KEEPALIVE_INTERVAL")
+    if config[CONF_KEEPALIVE_TCP_ACK]:
+        # lwip_fast_select.c does not see defines
+        cg.add_build_flag("-DUSE_API_KEEPALIVE_TCP_ACK")
 
     actions = config.get(CONF_ACTIONS, [])
     has_user_actions = bool(actions) or config[CONF_CUSTOM_SERVICES]

@@ -148,6 +148,10 @@ class BSDSocketImpl {
   bool ready() const;
   /// See all_sent_acked() in socket.h.
   bool all_sent_acked() const;
+#ifdef USE_API_KEEPALIVE_TCP_ACK
+  /// See last_acked() in socket.h.
+  uint32_t last_acked() const;
+#endif
 
   int get_fd() const { return this->fd_; }
 

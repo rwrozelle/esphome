@@ -102,6 +102,10 @@
 //     (LDRH), which cannot produce torn values. On single-core chips (LibreTiny,
 //     ESP32-C3/C6/H2) cross-core visibility is not an issue.
 //
+//   s_last_acked (uint32_t per socket):
+//     Written by TCP/IP thread in the callback, read by main loop, zeroed by main loop on hook.
+//     Safe: aligned 32-bit accesses are atomic.
+//
 //   FreeRTOS task notification value:
 //     Written by TCP/IP thread (esphome_main_task_notify in callback) and background tasks
 //     (esphome_main_task_notify in wake_main_loop). Read by main loop (esphome_main_task_wait).
@@ -116,6 +120,7 @@
 // LwIP headers must come first — they define netconn_callback, struct lwip_sock, etc.
 #include <lwip/api.h>
 #include <lwip/priv/sockets_priv.h>
+#include <lwip/sys.h>
 #include <lwip/tcp.h>
 // FreeRTOS include paths differ: ESP-IDF uses freertos/ prefix, LibreTiny does not
 #ifdef USE_ESP32
@@ -175,6 +180,16 @@ extern void esphome_wake_loop_threadsafe(void);
 extern void esphome_wake_api_component_any_context(void);
 #endif
 
+#ifdef USE_API_KEEPALIVE_TCP_ACK
+static volatile uint32_t s_last_acked[MEMP_NUM_NETCONN];
+
+uint32_t esphome_lwip_last_acked(struct lwip_sock *sock) {
+  if (sock->conn == NULL)
+    return 0;
+  return s_last_acked[sock->conn->callback_arg.socket - LWIP_SOCKET_OFFSET];
+}
+#endif
+
 #ifdef USE_OTA_PLATFORM_ESPHOME
 static struct netconn *s_ota_listener_conn = NULL;
 extern void esphome_wake_ota_component_any_context(void);
@@ -194,6 +209,13 @@ static void esphome_socket_event_callback(struct netconn *conn, enum netconn_evt
   // s_original_callback is always valid here: hook_socket() sets it before swapping
   // the callback pointer, so this wrapper cannot run until it's initialized.
   s_original_callback(conn, evt, len);
+#ifdef USE_API_KEEPALIVE_TCP_ACK
+  // Only an ACK has a length; the socket number is negative until accept()
+  if (evt == NETCONN_EVT_SENDPLUS && len > 0 && NETCONNTYPE_GROUP(conn->type) == NETCONN_TCP &&
+      conn->callback_arg.socket >= LWIP_SOCKET_OFFSET) {
+    s_last_acked[conn->callback_arg.socket - LWIP_SOCKET_OFFSET] = sys_now();
+  }
+#endif
   // Wake the main loop task if sleeping in esphome_main_task_wait().
   // Only notify on receive events to avoid spurious wakeups from send-ready events.
   // NETCONN_EVT_ERROR is deliberately omitted: LwIP signals errors via RCVPLUS
@@ -245,6 +267,11 @@ void esphome_lwip_hook_socket(struct lwip_sock *sock) {
   if (s_original_callback == NULL) {
     s_original_callback = sock->conn->callback;
   }
+
+#ifdef USE_API_KEEPALIVE_TCP_ACK
+  // The slot may have been used before
+  s_last_acked[sock->conn->callback_arg.socket - LWIP_SOCKET_OFFSET] = 0;
+#endif
 
   // Replace with our wrapper. Atomic on all supported platforms (32-bit aligned pointer write).
   // TCP/IP thread sees either old or new pointer — both are valid.

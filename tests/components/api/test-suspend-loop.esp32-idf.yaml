@@ -14,3 +14,6 @@ network:
   priority:
     - wifi
     - ethernet
+
+api:
+  keepalive_tcp_ack: true

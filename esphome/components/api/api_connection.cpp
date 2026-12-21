@@ -308,6 +308,16 @@ void APIConnection::loop() {
     return;
   }
 
+#ifdef USE_API_KEEPALIVE_TCP_ACK
+  // Before authentication last_traffic_ is the handshake deadline; a waiting ping needs its answer, not an ACK
+  const uint32_t last_acked = this->helper_->last_acked();
+  if (last_acked != 0 && this->is_authenticated() && !this->flags_.sent_ping &&
+      static_cast<int32_t>(last_acked - this->last_traffic_) > 0) {
+    // The ACK can be newer than now
+    this->last_traffic_ = static_cast<int32_t>(last_acked - now) > 0 ? now : last_acked;
+  }
+#endif
+
   // Keepalive: only call into the cold path when enough time has elapsed.
   // When sent_ping is true, last_traffic_ hasn't been updated so this
   // condition is already satisfied — covers both send-ping and disconnect cases.
