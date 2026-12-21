@@ -1,0 +1,10 @@
+esphome:
+  suspend_loop: true
+
+wifi:
+  ssid: MySSID
+  password: password1
+  on_connect:
+    - logger.log: "Connected"
+  on_disconnect:
+    - logger.log: "Disconnected"

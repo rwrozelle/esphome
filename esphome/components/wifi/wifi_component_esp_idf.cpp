@@ -194,6 +194,9 @@ void event_handler(void *arg, esp_event_base_t event_base, int32_t event_id, voi
 #endif
     delete to_send;  // NOLINT(cppcoreguidelines-owning-memory)
   }
+#ifdef WIFI_LOOP_CAN_SUSPEND
+  global_wifi_component->enable_loop_soon_any_context();
+#endif
 }
 
 void WiFiComponent::wifi_pre_setup_() {

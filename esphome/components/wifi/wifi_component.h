@@ -453,12 +453,20 @@ class WiFiPowerSaveListener {
   virtual void on_wifi_power_save(WiFiPowerSaveMode mode) = 0;
 };
 
+// ESP32 only for now; the driver must report every connection change as an event
+#if defined(USE_ESP32) && defined(ESPHOME_SUSPEND_LOOP)
+#define WIFI_LOOP_CAN_SUSPEND
+#endif
+
 // Scheduler ids
 static constexpr uint32_t AP_HANDOVER_TIMEOUT_ID = 0;
 static constexpr uint32_t LEASE_RENEW_TIMEOUT_ID = 1;
 static constexpr uint32_t AP_DEAUTH_RETRY_TIMEOUT_ID = 2;
 #if USE_NETWORK_IPV6 && (USE_NETWORK_MIN_IPV6_ADDR_COUNT > 0)
 static constexpr uint32_t IPV6_RECOUNT_TIMEOUT_ID = 3;
+#endif
+#ifdef WIFI_LOOP_CAN_SUSPEND
+static constexpr uint32_t ROAMING_CHECK_TIMEOUT_ID = 4;
 #endif
 
 /// This component is responsible for managing the ESP WiFi interface.
@@ -751,6 +759,9 @@ class WiFiComponent final : public Component {
       while (current > 0 &&
              !this->roaming_suppression_count_.compare_exchange_weak(current, current - 1, std::memory_order_relaxed)) {
       }
+#ifdef WIFI_LOOP_CAN_SUSPEND
+      this->enable_loop_soon_any_context();  // a roaming check may be due
+#endif
     }
   }
 
@@ -954,6 +965,14 @@ class WiFiComponent final : public Component {
   void check_roaming_(uint32_t now);
   void process_roaming_scan_();
   void clear_roaming_state_();
+#ifdef WIFI_LOOP_CAN_SUSPEND
+  /// Turn the loop off until an event, a request or the next roaming check needs it
+  void suspend_loop_if_idle_(uint32_t now);
+  /// Turn the loop back on before leaving STA_CONNECTED or starting a scan; main loop only
+  void resume_loop_();
+#else
+  void resume_loop_() {}
+#endif
 #ifdef USE_ESP32
   /// Redo post-connect bookkeeping after a driver-initiated roam (e.g. 802.11v BTM)
   /// @param bssid The new AP's BSSID, taken from the connected event

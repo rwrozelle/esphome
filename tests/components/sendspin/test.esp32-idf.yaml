@@ -1,2 +1,6 @@
+# Builds WiFi's runtime power save requests with the suspended loop
+esphome:
+  suspend_loop: true
+
 packages:
   sendspin: !include common.yaml

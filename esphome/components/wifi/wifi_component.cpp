@@ -849,6 +849,9 @@ void WiFiComponent::restart_adapter() {
 void WiFiComponent::loop() {
   bool events_processed = this->wifi_loop_();
   const uint32_t now = App.get_loop_component_start_time();
+#ifdef WIFI_LOOP_CAN_SUSPEND
+  bool was_connected = false;
+#endif
   // Connection state can only change when events are processed (ESP-IDF/LibreTiny)
   // or polled (ESP8266/Pico W). Skip the expensive wifi_sta_connect_status_() call
   // when no events arrived and we're already in steady state.
@@ -934,11 +937,15 @@ void WiFiComponent::loop() {
         // Use cached connected_ set unconditionally at the top of loop()
         if (!this->connected_) {
           ESP_LOGW(TAG, "Connection lost; reconnecting");
+          this->set_last_connected_(now);  // stale when the loop was off
           this->state_ = WIFI_COMPONENT_STATE_STA_CONNECTING;
           this->retry_connect();
         } else {
           this->status_clear_warning();
           this->set_last_connected_(now);
+#ifdef WIFI_LOOP_CAN_SUSPEND
+          was_connected = true;
+#endif
 
 #ifdef USE_WIFI_CONNECT_STATE_LISTENERS
           // A driver-initiated roam (e.g. 802.11v BTM) re-associates without the
@@ -1111,7 +1118,52 @@ void WiFiComponent::loop() {
     }
   }
 #endif
+
+#ifdef WIFI_LOOP_CAN_SUSPEND
+  // Not in the pass that connects: the connect and AP triggers fire in the next one
+  if (was_connected)
+    this->suspend_loop_if_idle_(now);
+#endif
 }
+
+#ifdef WIFI_LOOP_CAN_SUSPEND
+void WiFiComponent::suspend_loop_if_idle_(uint32_t now) {
+  if (this->state_ != WIFI_COMPONENT_STATE_STA_CONNECTED || !this->connected_ ||
+      this->roaming_state_ != RoamingState::IDLE)
+    return;
+#ifdef USE_WIFI_AP
+#ifdef USE_WIFI_AP_PERSISTENT
+  // loop() also starts a persistent AP that is down
+  constexpr bool ap_needs_loop = true;
+#else
+  const bool ap_needs_loop = this->ap_setup_;
+#endif
+  if (ap_needs_loop)
+    return;
+#endif
+#ifdef USE_WIFI_RUNTIME_POWER_SAVE
+  // A power save change that failed is tried again in the next pass
+  if (this->high_performance_semaphore_ != nullptr &&
+      (uxSemaphoreGetCount(this->high_performance_semaphore_) > 0) != this->is_high_performance_mode_)
+    return;
+#endif
+  // While roaming is suppressed, the release turns the loop back on
+  if (this->post_connect_roaming_ && this->roaming_attempts_ < ROAMING_MAX_ATTEMPTS && !this->roaming_suppressed_()) {
+    const uint32_t elapsed = now - this->roaming_last_check_;
+    if (elapsed >= ROAMING_CHECK_INTERVAL)
+      return;
+    this->set_timeout(ROAMING_CHECK_TIMEOUT_ID, ROAMING_CHECK_INTERVAL - elapsed, [this]() { this->enable_loop(); });
+  }
+  this->disable_loop();
+}
+
+void WiFiComponent::resume_loop_() {
+  // Not refreshed while the loop was off; a stale time would start the fallback AP or reboot at once
+  if (this->state_ == WIFI_COMPONENT_STATE_STA_CONNECTED)
+    this->set_last_connected_(App.get_loop_component_start_time());
+  this->enable_loop();
+}
+#endif
 
 WiFiComponent::WiFiComponent() { global_wifi_component = this; }
 
@@ -1342,6 +1394,7 @@ void WiFiComponent::save_wifi_sta(const char *ssid, const char *password) {
 }
 
 void WiFiComponent::start_connecting(const WiFiAP &ap) {
+  this->resume_loop_();
   // Log connection attempt at INFO level with priority
   char bssid_s[MAC_ADDRESS_PRETTY_BUFFER_SIZE];
   int8_t priority = 0;
@@ -1566,6 +1619,7 @@ void WiFiComponent::disable() {
     return;
 
   ESP_LOGD(TAG, "Disabling");
+  this->resume_loop_();
   this->state_ = WIFI_COMPONENT_STATE_DISABLED;
 #ifdef USE_WIFI_LEASE_CACHE
   this->cancel_timeout(LEASE_RENEW_TIMEOUT_ID);
@@ -1585,6 +1639,7 @@ void WiFiComponent::disable() {
 }
 
 void WiFiComponent::start_scanning() {
+  this->resume_loop_();
   this->action_started_ = millis();
   ESP_LOGD(TAG, "Starting scan");
   this->wifi_scan_start_(this->passive_scan_);
@@ -2610,7 +2665,11 @@ bool WiFiComponent::request_high_performance() {
   // Wake the main loop so the switch to high-performance mode is applied on the
   // next tick instead of waiting up to loop_interval.
   if (success) {
+#ifdef WIFI_LOOP_CAN_SUSPEND
+    this->enable_loop_soon_any_context();
+#else
     App.wake_loop_threadsafe();
+#endif
   }
 
   return success;
@@ -2628,7 +2687,12 @@ bool WiFiComponent::release_high_performance() {
   }
 
   // Take the semaphore (non-blocking). This decrements the count.
-  return xSemaphoreTake(this->high_performance_semaphore_, 0) == pdTRUE;
+  const bool success = xSemaphoreTake(this->high_performance_semaphore_, 0) == pdTRUE;
+#ifdef WIFI_LOOP_CAN_SUSPEND
+  if (success)
+    this->enable_loop_soon_any_context();
+#endif
+  return success;
 }
 #endif  // USE_ESP32 && USE_WIFI_RUNTIME_POWER_SAVE
 
@@ -2838,6 +2902,7 @@ void WiFiComponent::force_roam_check() {
   // Reset the attempt counter so a prior run of failed roams doesn't block this explicit request
   // Note that this re-arms automatic roaming if enabled.
   this->roaming_attempts_ = 0;
+  this->resume_loop_();
   this->check_roaming_(millis());
 }
 
